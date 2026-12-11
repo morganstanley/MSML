@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 import uuid
@@ -50,6 +51,12 @@ RETRY_DELAYS = [1, 5, 15]  # seconds
 
 MAX_CONSECUTIVE_TOOL_CALLS = 50
 MAX_CONSECUTIVE_NUDGES = 5
+
+# Wall-clock budget for one agent run. The tool-call guard above resets every
+# turn, so without this an agent can keep "improving" forever and the step
+# never returns — which stalls every downstream state transition.
+# 0 disables the budget (upstream default behaviour).
+MAX_AGENT_SECONDS = int(os.environ.get("ALPHALAB_MAX_AGENT_SECONDS", "0"))
 
 # If the model outputs text without calling report_to_user, nudge it to keep going
 CONTINUE_MESSAGE = (
@@ -293,7 +300,20 @@ class AgentLoop:
 
     def _run_loop(self, input_items: list[dict[str, Any]]) -> None:
         """Run the agent loop until done or stopped."""
+        deadline = (
+            time.monotonic() + MAX_AGENT_SECONDS if MAX_AGENT_SECONDS > 0 else None
+        )
         while not self._done and not self._stop_requested:
+            if deadline is not None and time.monotonic() > deadline:
+                self.emit(ErrorEvent(
+                    message=(
+                        f"Agent exceeded its {MAX_AGENT_SECONDS}s wall-clock budget "
+                        "and was stopped. Work completed so far is on disk."
+                    ),
+                ))
+                self.emit(StatusEvent(status="stopped", detail="Agent time budget exhausted"))
+                self._done = True
+                return
             response = self._call_api(input_items)
             if response is None:
                 return

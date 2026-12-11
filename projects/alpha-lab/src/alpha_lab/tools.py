@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -37,7 +38,7 @@ TOOL_REGISTRY: dict[str, dict[str, Any]] = {
                 },
                 "timeout": {
                     "type": "integer",
-                    "description": "Timeout in seconds (default 120, max 180).",
+                    "description": "Timeout in seconds (default 240, max 900).",
                 },
             },
             "required": ["command"],
@@ -464,8 +465,36 @@ def get_tool_schemas(
 # ---------------------------------------------------------------------------
 
 MAX_OUTPUT_CHARS = 30_000
-DEFAULT_TIMEOUT = 120
-MAX_TIMEOUT = 180
+# CPU-only campaigns run experiments on the same box: a single walk-forward
+# smoke test easily takes 2-4 minutes. The old 180s ceiling made every worker
+# conclude its experiment had failed and loop on pointless "fixes".
+DEFAULT_TIMEOUT = 240
+MAX_TIMEOUT = 900
+
+
+# Bulk process killing is unsafe in this harness: every agent and every
+# experiment shares one Unix process namespace, so `pkill -f run_experiment`
+# issued by one worker kills a *sibling* worker's live experiment. That is
+# exactly how an experiment got SIGTERMed at 2 minutes in the last campaign.
+# Killing an exact PID is still allowed; pattern-based kills are refused.
+_CMD_BOUNDARY = r"(?:^|[;&|()`\n])\s*(?:sudo\s+)?"
+_BULK_KILL_RE = re.compile(
+    _CMD_BOUNDARY + r"(?:pkill|killall)\b"
+    r"|" + _CMD_BOUNDARY + r"kill\s+(?:-\w+\s+)*(?:-1|0)\b"
+    r"|" + _CMD_BOUNDARY + r"kill\s+(?:-\w+\s+)*[$`(]"
+)
+
+BULK_KILL_BLOCKED = (
+    "[BLOCKED] Bulk process kills (pkill / killall / pattern kill) are disabled. "
+    "All agents and experiments share one process namespace, so a pattern kill "
+    "takes out other workers' live experiments.\n"
+    "To stop a process you own, kill its exact PID:\n"
+    "  pgrep -af 'alphalab-experiment:<your-experiment-name>'   # prints <pid>\n"
+    "  kill <pid>\n"
+    "Every experiment launcher carries an 'alphalab-experiment:<name>' marker "
+    "in its argv for this purpose. Otherwise, just let the dispatcher's time "
+    "limit expire."
+)
 
 
 def execute_shell(
@@ -475,6 +504,9 @@ def execute_shell(
 ) -> str:
     """Execute a shell command in the workspace directory."""
     timeout = min(max(timeout, 1), MAX_TIMEOUT)
+
+    if _BULK_KILL_RE.search(command):
+        return BULK_KILL_BLOCKED
 
     try:
         result = subprocess.run(
@@ -641,7 +673,11 @@ def _proxy_web_search(query: str, openai_client: Any | None = None) -> str:
     Falls back to an error message if no OpenAI client is available.
     """
     if openai_client is None:
-        return "[ERROR] Web search requires an OpenAI client for proxy. Not available."
+        return (
+            "[web_search is not available in this deployment: no search backend "
+            "is configured for the active provider. Do not call web_search again. "
+            "Rely on the data in the workspace and your own knowledge instead.]"
+        )
 
     try:
         response = openai_client.responses.create(

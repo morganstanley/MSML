@@ -30,50 +30,67 @@ logger = logging.getLogger("alpha_lab.pipeline")
 # ---------------------------------------------------------------------------
 
 
+# Decoration that surrounds a verdict token in reviews models actually write:
+#   "## 5. Final verdict\n# ✅ PASS"   /   "**Verdict**: ❌ NEEDS FIXES"
+_VERDICT_DECOR_RE = re.compile(r"[#>*_`~\[\]():.|!✅❌✔✗⚠\ufe0f]+")
+
+
+def _classify_verdict_line(text: str) -> str | None:
+    """Return "PASS"/"NEEDS FIXES" if ``text`` states a verdict, else None."""
+    cleaned = _VERDICT_DECOR_RE.sub(" ", text).upper()
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if "NEEDS FIXES" in cleaned:
+        return "NEEDS FIXES"
+    # Standalone "PASS" only: "passed"/"passes" are ordinary prose and must
+    # not be read as a verdict (see tests/test_pipeline.py).
+    if re.search(r"\bPASS\b", cleaned):
+        return "PASS"
+    return None
+
+
 def _extract_verdict(content: str) -> str:
     """Extract the final verdict from review.md content.
 
-    Looks for structured verdict patterns to avoid false positives from
-    instruction text that mentions 'NEEDS FIXES' in examples.
+    Handles the formats models actually emit, including a verdict that sits
+    on its own line under a numbered, decorated heading::
 
-    Patterns matched (case-insensitive):
-    - "Verdict: PASS" / "Verdict: NEEDS FIXES"
-    - "Final verdict: PASS" / "Final verdict: NEEDS FIXES"
-    - "**Verdict**: PASS" / "**Verdict**: NEEDS FIXES"
-    - Lines starting with "## Verdict" followed by PASS/NEEDS FIXES
+        ## 5. Final verdict
+        # ✅ PASS
+
+        **Verdict**: ❌ NEEDS FIXES
+        Verdict: PASS
+
+    Scanning walks the document from the bottom up so the closing verdict
+    wins over any earlier mention of the words (instruction text, examples).
 
     Returns "PASS", "NEEDS FIXES", or "UNCLEAR".
     """
-    # Normalize whitespace
     content = content.strip()
+    if not content:
+        return "UNCLEAR"
 
-    # Patterns to look for verdict (case-insensitive)
-    verdict_patterns = [
-        # "Final verdict: PASS" or "Final verdict: NEEDS FIXES"
-        r'final\s+verdict[:\s*]+\**(PASS|NEEDS\s*FIXES)\**',
-        # "Verdict: PASS" or "Verdict: NEEDS FIXES"
-        r'(?<!\w)verdict[:\s*]+\**(PASS|NEEDS\s*FIXES)\**',
-        # Markdown header "## Verdict" followed by verdict on same/next line
-        r'##\s*(?:final\s+)?verdict[:\s]*(PASS|NEEDS\s*FIXES)',
-        # Bold verdict "**PASS**" or "**NEEDS FIXES**" at end of document (last 500 chars)
-        r'\*\*(PASS|NEEDS\s*FIXES)\*\*',
-    ]
+    lines = content.splitlines()
 
-    for pattern in verdict_patterns:
-        match = re.search(pattern, content, re.IGNORECASE)
-        if match:
-            verdict = match.group(1).upper()
-            if "NEEDS" in verdict:
-                return "NEEDS FIXES"
-            return "PASS"
+    # (1) The last line mentioning "verdict": classify it, or the few lines
+    #     that follow it (models often put the token on its own line).
+    for i in range(len(lines) - 1, -1, -1):
+        if not re.search(r"\bverdict\b", lines[i], re.IGNORECASE):
+            continue
+        hit = _classify_verdict_line(lines[i])
+        if hit:
+            return hit
+        for follow in lines[i + 1 : i + 4]:
+            if not follow.strip():
+                continue
+            hit = _classify_verdict_line(follow)
+            if hit:
+                return hit
 
-    # Fallback: look in the last 500 characters for unstructured verdict
-    # (more likely to be the actual conclusion, not instruction examples)
-    tail = content[-500:].upper()
-    if "NEEDS FIXES" in tail and "PASS" not in tail.split("NEEDS FIXES")[-1]:
-        return "NEEDS FIXES"
-    if "VERDICT" in tail and "PASS" in tail:
-        return "PASS"
+    # (2) Fall back to a standalone token near the end of the document,
+    #     where the conclusion lives.
+    hit = _classify_verdict_line(content[-800:])
+    if hit:
+        return hit
 
     return "UNCLEAR"
 

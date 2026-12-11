@@ -402,6 +402,17 @@ class Dispatcher:
             if self._strategist_running:
                 return False
 
+        # Budget guard: never propose past max_experiments. Without this the
+        # strategist keeps refilling the queue and _should_terminate() can
+        # never fire, because it requires zero in-flight experiments.
+        # Cancelled experiments do not consume a slot (same rule as the
+        # random-proposer ablation path).
+        summary = self.db.board_summary()
+        proposed = sum(v for k, v in summary.items() if k != "cancelled")
+        if proposed >= self._max_experiments:
+            return False
+
+        with self._state_lock:
             now = time.time()
             elapsed = now - self._last_strategist_time
 
