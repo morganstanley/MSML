@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 import time
 import uuid
@@ -455,7 +456,24 @@ class AgentLoop:
     def _run_loop(self, input_items: list[dict[str, Any]]) -> None:
         """Run the agent loop until done or stopped."""
         turns = 0
+        # Wall-clock budget (upstream MSML#42 s3): MAX_CONSECUTIVE_TOOL_CALLS
+        # resets every turn that issues a tool call, so nothing bounded
+        # AgentLoop.run() and a worker could hold its experiment forever.
+        # ALPHALAB_MAX_AGENT_SECONDS > 0 stops the loop at the deadline; the
+        # normal post-loop cascade (run()) emits StatusEvent(status="stopped")
+        # and the usual auto-transition (to_implement -> queued) takes over.
+        # Default 0 = disabled, preserving existing behaviour.
+        deadline = None
+        try:
+            budget = float(os.environ.get("ALPHALAB_MAX_AGENT_SECONDS", "0") or 0)
+        except ValueError:
+            budget = 0.0
+        if budget > 0:
+            deadline = time.monotonic() + budget
         while not self._done and not self._stop_requested:
+            if deadline is not None and time.monotonic() >= deadline:
+                self._stop_requested = True
+                break
             if self.max_turns is not None and turns >= self.max_turns:
                 self._terminal_error = (
                     f"Agent reached its {self.max_turns}-turn limit without finishing"
