@@ -35,6 +35,7 @@ export PYTHONPATH={workspace}:$PYTHONPATH
 export CUDA_VISIBLE_DEVICES=""  # Disable GPU
 {python_exe} -c "
 import runpy, sys
+# alphalab-experiment:{exp_name}
 sys.argv = ['run_experiment.py']
 runpy.run_path('run_experiment.py', run_name='__main__')
 "
@@ -128,6 +129,7 @@ class LocalCPUManager:
             workspace=workspace,
             python_exe=self.python_executable,
             sentinel=CANONICAL_RUN_COMPLETE_SENTINEL,
+            exp_name=exp.name,
         )
         script_path = exp_dir / "run_cpu.sh"
         atomic_write(script_path, script_content)

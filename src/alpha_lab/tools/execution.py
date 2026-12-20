@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import signal
 import subprocess
 from collections.abc import Callable
@@ -142,6 +143,32 @@ def execute_shell(
 ) -> str:
     """Execute a shell command in the workspace directory."""
     timeout = max(timeout, 1)
+
+    # Kill-command guard (upstream MSML#42 s5): all agents and experiments
+    # share one Unix process namespace, and a worker cleaning up its own
+    # timed-out run with a broad pattern kill (pkill/killall/kill -1/kill
+    # $(...)) also matches a SIBLING worker's experiment. Refuse those forms
+    # in command position (start of string or after a command separator);
+    # plain `kill <pid>` / `kill -TERM <pid>` remain allowed, and the words
+    # in prose/grep patterns don't match. Regex heuristic only — evasion via
+    # printf-pipe-to-sh is explicitly out of scope.
+    _cmd_sep = r"(?:^|;|&|\||\n)\s*"
+    _refused = (
+        "[ERROR] Command refused by shell guard: broad process kills (pkill / "
+        "killall / kill -1 / kill with command substitution) are not allowed - "
+        "all agents share one process namespace, so a pattern kill can "
+        "terminate another worker's experiment. Identify your own process "
+        "with: pgrep -af 'alphalab-experiment:<your-experiment-name>' and kill "
+        "that exact PID (e.g. `kill 12345` or `kill -TERM 9876`)."
+    )
+    if (
+        re.search(_cmd_sep + r"(?:sudo\s+)?pkill\b", command)
+        or re.search(_cmd_sep + r"(?:sudo\s+)?killall\b", command)
+        or re.search(_cmd_sep + r"(?:sudo\s+)?kill\s+-1\b", command)
+        or re.search(_cmd_sep + r"(?:sudo\s+)?kill\s+\$\(", command)
+        or re.search(_cmd_sep + r"(?:sudo\s+)?kill\s+\$", command)
+    ):
+        return _refused
 
     try:
         proc = subprocess.Popen(

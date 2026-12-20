@@ -69,6 +69,7 @@ export CUDA_VISIBLE_DEVICES={gpu_id}
 export CUBLAS_WORKSPACE_CONFIG=:4096:8
 {python_exe} -c "
 import torch, runpy, sys
+# alphalab-experiment:{exp_name}
 # Override: disable deterministic algorithms regardless of what the experiment sets.
 # Many CUDA ops (upsample, scatter, median) don't support it and crash on H100s.
 _orig = torch.use_deterministic_algorithms
@@ -461,6 +462,7 @@ class LocalGPUManager:
             gpu_id=gpu_id,
             python_exe=self.python_executable,
             sentinel=CANONICAL_RUN_COMPLETE_SENTINEL,
+            exp_name=exp.name,
         )
         script_path = exp_dir / "run_local.sh"
         atomic_write(script_path, script_content)
