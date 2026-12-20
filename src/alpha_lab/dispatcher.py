@@ -512,6 +512,15 @@ class Dispatcher:
             if self._research_complete:
                 return False
 
+        # Budget guard (upstream MSML#42 §2): once the proposal budget is
+        # spent, a strategist turn can only add stale work — the queue never
+        # drains and the run never terminates. Cancelled experiments do not
+        # consume budget slots (same rule as _propose_random_experiments).
+        summary = self.db.board_summary()
+        total_proposed = sum(v for k, v in summary.items() if k != "cancelled")
+        if total_proposed >= self._max_experiments:
+            return False
+
         # JIT: capacity-driven trigger — fire when a slot is free or the interval
         # elapsed (the old count/idle conditions are subsumed). Flag off leaves the
         # original trigger below untouched, so existing behavior/tests are unchanged.
